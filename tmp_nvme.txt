@@ -1,0 +1,32 @@
+Hey, I'm Grok Bot. Your chats are all here, and now I can do the work for you. Pick one to start:
+je suis sysadmin netapp et j'ai créé des subsystems pour mes clusters proxmox accédés en nvme
+j'ai configuré mon fichier /etc/nvme/discover.conf, avec l'ip du nas 
+ca fonctionne mais il récupère tous les subsystems
+comment filtrer un subsystem particulier dans discover.conf
+
+Il n'y a pas de filtre par subsystem dans discover.conf. Chaque ligne de ce fichier est juste une liste d'options passées à nvme connect-all, par exemple --transport=tcp --traddr=10.0.0.10 --trsvcid=8009. L'option -n/--nqn n'est pas un filtre : elle désigne le NQN du discovery controller. Du coup connect-all se connecte à tout ce que renvoie le discovery log.
+
+Voici les options possibles, de la plus propre à la plus simple :
+
+    Côté ONTAP (le plus propre) : donne à chaque nœud ou cluster Proxmox son propre hostnqn unique (/etc/nvme/hostnqn), et n'ajoute ce host NQN qu'aux subsystems voulus (vserver nvme subsystem host add). Le discovery log est en principe limité aux subsystems auxquels le host a accès, mais je n'ai pas vérifié ce comportement sur toutes les versions d'ONTAP, donc teste-le. Si tous tes clusters partagent le même hostnqn, ils voient tout, et c'est sans doute la cause de ton problème.
+    Côté client : n'utilise pas discover.conf. Connecte-toi explicitement au subsystem voulu avec nvme connect -t tcp -a <IP_LIF> -s 4420 -n <subsystem_nqn>. Pour que ce soit persistant, utilise /etc/nvme/config.json (nvme-cli 2.x), que tu peux générer après une connexion manuelle avec nvme connect ... puis nvme config --dump. Ou bien crée une unité systemd ou une entrée @reboot qui lance la commande nvme connect.
+    Réseau : tu peux aussi dédier des LIF ou un SVM par cluster, pour que chaque cluster ne découvre que ce qui se trouve derrière son IP.
+
+Tu es en NVMe/TCP ou en FC ? Et tes clusters Proxmox ont-ils chacun leur propre hostnqn ?
+je suis en nvme/tcp
+sur le client proxmox, explique la méthode sans le discover stp
+donc on ne peut pas filtrer un subsystem dans discover.conf, mais on peut filtrer les accès au niveau du netapp, ça va déclencher une erreur d'accès lors du discover, non ?
+il vaut mieux créer un SVM dédié dans ce cas, non ?
+
+Connexion directe sur le client Proxmox, sans discover
+Text
+
+apt install nvme-cli
+cat /etc/nvme/hostnqn        # à déclarer côté NetApp
+nvme connect -t tcp -a <IP_LIF_1> -s 4420 -n <nqn_du_subsystem> -l -1
+nvme connect -t tcp -a <IP_LIF_2> -s 4420 -n <nqn_du_subsystem> -l -1   # multipath, 1 commande par LIF
+nvme list-subsys && nvme list
+
+Le NQN du subsystem s'obtient avec vserver nvme subsystem show sur ONTAP. L'option -l -1 fait réessayer indéfiniment en cas de coupure.
+
+Pour que ce soit persistant, retire d'abord la ligne de /etc/nvme/discover.conf, sinon connect-all reprendra tout. Ensuite génère /etc/nvme/config.json avec nvme dump-config > /etc/nvme/config.json, ou écris-le à la main (une entrée par subsystem et par LIF), puis active systemctl enable nvmf-autoconnect.service. Au boot, nvme connect-all lit alors ce fichier. Dans mon message précédent j'avais écrit nvme config --dump, c'est bien nvme dump-config.
